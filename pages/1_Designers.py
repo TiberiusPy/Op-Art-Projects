@@ -207,18 +207,23 @@ contract_type_options = ["დიზაინი", "დაკონტრაქ�
 project_category_options = ["ინდივიდუალური", "კორპორატიული"]
 
 # ავტომატური რიგითი ხელშეკრულების ნომრის გენერაცია
+# (შეყვანის თარიღი ახლა ხელით იწერება, ამიტომ "ბოლო ჩანაწერი" თარიღით აღარ განისაზღვრება -
+#  ვიღებთ ყველაზე დიდ არსებულ ძირითად ნომერს)
 suggested_contract_no = "261001"
 if not df.empty and 'contract_no' in df.columns:
     try:
-        last_no = df.iloc[0]['contract_no']
-        if last_no and '-' not in str(last_no):
-            suggested_contract_no = str(int(last_no) + 1)
-        elif last_no:
-            parts = str(last_no).split('-')
-            if parts[0].isdigit():
-                suggested_contract_no = str(int(parts[0]) + 1)
-    except:
+        _roots = [int(str(x).split('-')[0]) for x in df['contract_no'].dropna()
+                  if str(x).split('-')[0].isdigit()]
+        if _roots:
+            suggested_contract_no = str(max(_roots) + 1)
+    except Exception:
         pass
+
+
+def to_created_at(entry_date):
+    """ხელით არჩეული თარიღი -> created_at (დროდ ვიყენებთ მიმდინარე საათს, რომ ერთ დღეში შეყვანილი ჩანაწერების რიგი შენარჩუნდეს)."""
+    return datetime.combine(entry_date, datetime.now().time())
+
 
 with tab1:
     st.sidebar.header("➕ ახალი ჩანაწერის დამატება")
@@ -243,13 +248,16 @@ with tab1:
             else:
                 designer_name = st.selectbox("დიზაინერი", designer_options_all, index=None, placeholder="აირჩიე")
 
+            entry_date = st.date_input("პროგრამაში შეყვანის თარიღი", value=None, format="DD.MM.YYYY",
+                                       key="entry_date_opart")
+
             d_date = st.date_input("ჩაბარების თარიღი", value=datetime.now())
             delivery_date_str = d_date.strftime("%d %b, %Y")
 
             submit = st.form_submit_button("💾 შენახვა ბაზაში")
 
             if submit:
-                if not contract_type or not contract_no or not project_category or not client_name or not product_type or not designer_name or amount <= 0:
+                if not contract_type or not contract_no or not project_category or not client_name or not product_type or not designer_name or amount <= 0 or not entry_date:
                     st.sidebar.error("გთხოვთ, ბოლომდე შეავსეთ ყველა ველი!")
                 else:
                     try:
@@ -273,7 +281,8 @@ with tab1:
                             "saved_design_fee_pct": current_des_fee_pct,
                             "saved_commission_pct": current_com_pct,
                             "project_source": project_source,
-                            "delivery_date_str": delivery_date_str
+                            "delivery_date_str": delivery_date_str,
+                            "created_at": to_created_at(entry_date)
                         }])
                         new_data.to_sql("projects", con=engine, if_exists="append", index=False)
                         st.sidebar.success("წარმატებით დაემატა!")
@@ -303,13 +312,16 @@ with tab1:
 
                 designer_name = st.selectbox("დიზაინერი", ["ია პირტახია"])
 
+                entry_date = st.date_input("პროგრამაში შეყვანის თარიღი", value=None, format="DD.MM.YYYY",
+                                           key="entry_date_out_design")
+
                 d_date = st.date_input("ჩაბარების თარიღი", value=datetime.now())
                 delivery_date_str = d_date.strftime("%d %b, %Y")
 
                 submit_outsource = st.form_submit_button("💾 შენახვა ბაზაში (Outsource)")
 
                 if submit_outsource:
-                    if not outsource_designer_name or not outsource_contract_no or not contract_no or not project_category or not client_name or not product_type or amount <= 0:
+                    if not outsource_designer_name or not outsource_contract_no or not contract_no or not project_category or not client_name or not product_type or amount <= 0 or not entry_date:
                         st.sidebar.error("გთხოვთ, ბოლომდე შეავსეთ ყველა ველი!")
                     else:
                         try:
@@ -328,7 +340,8 @@ with tab1:
                                 "outsource_designer_name": outsource_designer_name.strip(),
                                 "outsource_contract_no": outsource_contract_no.strip(),
                                 "outsource_commission_pct": outsource_commission_pct / 100.0,
-                                "outsource_installments": int(outsource_installments)
+                                "outsource_installments": int(outsource_installments),
+                                "created_at": to_created_at(entry_date)
                             }])
                             new_data.to_sql("projects", con=engine, if_exists="append", index=False)
                             st.sidebar.success("Outsource პროექტი წარმატებით დაემატა!")
@@ -357,13 +370,16 @@ with tab1:
                 else:
                     designer_name = st.selectbox("დიზაინერი", designer_options_all, index=None, placeholder="აირჩიე")
 
+                entry_date = st.date_input("პროგრამაში შეყვანის თარიღი", value=None, format="DD.MM.YYYY",
+                                           key="entry_date_out_nodesign")
+
                 d_date = st.date_input("ჩაბარების თარიღი", value=datetime.now())
                 delivery_date_str = d_date.strftime("%d %b, %Y")
 
                 submit_outsource_nd = st.form_submit_button("💾 შენახვა ბაზაში (Outsource - დიზაინის გარეშე)")
 
                 if submit_outsource_nd:
-                    if not outsource_designer_name or not outsource_contract_no or not contract_type or not contract_no or not project_category or not client_name or not product_type or not designer_name or amount <= 0:
+                    if not outsource_designer_name or not outsource_contract_no or not contract_type or not contract_no or not project_category or not client_name or not product_type or not designer_name or amount <= 0 or not entry_date:
                         st.sidebar.error("გთხოვთ, ბოლომდე შეავსეთ ყველა ველი!")
                     else:
                         try:
@@ -392,7 +408,8 @@ with tab1:
                                 "outsource_designer_name": outsource_designer_name.strip(),
                                 "outsource_contract_no": outsource_contract_no.strip(),
                                 "outsource_commission_pct": outsource_commission_pct / 100.0,
-                                "outsource_installments": int(outsource_installments)
+                                "outsource_installments": int(outsource_installments),
+                                "created_at": to_created_at(entry_date)
                             }])
                             new_data.to_sql("projects", con=engine, if_exists="append", index=False)
                             st.sidebar.success("Outsource (დიზაინის გარეშე) პროექტი წარმატებით დაემატა!")
@@ -1086,7 +1103,10 @@ with tab2:
                                     index=status_options.index(curr_status) if curr_status in status_options else 0,
                                     key=f"e_status{k}")
 
-            st.info(f"📅 შექმნის თარიღი (უცვლელი): {record_to_edit['created_at']}")
+            # პროგრამაში შეყვანის თარიღი - ახლა რედაქტირებადია
+            orig_created = record_to_edit['created_at']
+            e_created_date = st.date_input("პროგრამაში შეყვანის თარიღი", value=orig_created.date(),
+                                           format="DD.MM.YYYY", key=f"e_created{k}")
 
             col1, col2 = st.columns(2)
             update_btn = col1.form_submit_button("🔄 განახლება")
@@ -1096,9 +1116,10 @@ with tab2:
                 try:
                     set_parts = ["contract_type = %s", "contract_no = %s", "project_category = %s",
                                  "client_name = %s", "product_type = %s", "amount = %s", "designer_name = %s",
-                                 "delivery_date_str = %s", "project_status = %s"]
+                                 "delivery_date_str = %s", "project_status = %s", "created_at = %s"]
                     params = [e_contract_type, e_contract_no.strip(), e_project_category, e_client.strip(),
-                              e_product_type, e_amount, e_designer, e_delivery_date_str, e_status]
+                              e_product_type, e_amount, e_designer, e_delivery_date_str, e_status,
+                              datetime.combine(e_created_date, orig_created.time())]
 
                     if is_outsource:
                         set_parts += ["outsource_designer_name = %s", "outsource_contract_no = %s",
@@ -1291,13 +1312,13 @@ with tab3:
                                 curr_row['commission_pct']) else None
 
                             cur.execute("""
-                                UPDATE designers 
-                                SET design_fee_pct = %s, commission_pct = %s 
+                                UPDATE designers
+                                SET design_fee_pct = %s, commission_pct = %s
                                 WHERE full_name = %s
                             """, (new_des_pct / 100.0, new_com_pct / 100.0, des_to_edit))
 
                             cur.execute("""
-                                INSERT INTO designer_history (designer_name, old_design_fee_pct, design_fee_pct, old_commission_pct, commission_pct) 
+                                INSERT INTO designer_history (designer_name, old_design_fee_pct, design_fee_pct, old_commission_pct, commission_pct)
                                 VALUES (%s, %s, %s, %s, %s)
                             """, (des_to_edit, old_des_fee_val, new_des_pct / 100.0, old_com_val, new_com_pct / 100.0))
 
@@ -1337,13 +1358,13 @@ with tab3:
                                 curr_m_row['manager_pct']) else None
 
                             cur.execute("""
-                                UPDATE managers 
-                                SET manager_pct = %s 
+                                UPDATE managers
+                                SET manager_pct = %s
                                 WHERE full_name = %s
                             """, (new_m_pct / 100.0, mgr_to_edit))
 
                             cur.execute("""
-                                INSERT INTO manager_history (manager_name, old_manager_pct, manager_pct) 
+                                INSERT INTO manager_history (manager_name, old_manager_pct, manager_pct)
                                 VALUES (%s, %s, %s)
                             """, (mgr_to_edit, old_m_pct_val, new_m_pct / 100.0))
 
