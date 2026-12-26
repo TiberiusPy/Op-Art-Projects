@@ -607,7 +607,9 @@ with tab1:
                                 m_filtered['project_source'] != "Outsource - დიზაინით")
                         val = val + m_filtered[own_mask]['salary_designer'].sum()
                 else:
-                    furniture_m_filtered = m_filtered[m_filtered.get('product_type', '') != 'კარი']
+                    furniture_m_filtered = (m_filtered[m_filtered['product_type'] != 'კარი']
+                                            if not m_filtered.empty and 'product_type' in m_filtered.columns
+                                            else pd.DataFrame())
                     val = furniture_m_filtered[furniture_m_filtered['designer_name'] == d][
                         'salary_designer'].sum() if not furniture_m_filtered.empty else 0
                 row_dict[m] = round(val, 2) if val > 0 else 0.0
@@ -624,7 +626,7 @@ with tab1:
 
         st.markdown("#### 🎨 დიზაინი")
         furniture_calc_df = filtered_calc_df[
-            filtered_calc_df.get('product_type', '') != 'კარი'] if not filtered_calc_df.empty else pd.DataFrame()
+            filtered_calc_df['product_type'] != 'კარი'] if (not filtered_calc_df.empty and 'product_type' in filtered_calc_df.columns) else pd.DataFrame()
 
         d_count_dict = {"სახელი და გვარი": "დიზაინი (რ-ბა)"}
         for m in all_months_sorted:
