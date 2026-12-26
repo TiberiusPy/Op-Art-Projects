@@ -69,10 +69,11 @@ def get_db_connection():
         return None
 
 
+# ცხრილების შემოწმება/შექმნა - სერვერზე მხოლოდ ერთხელ სრულდება (და არა ყოველ დაკლიკზე).
+# შეცდომის შემთხვევაში შედეგი არ ინახება, ამიტომ შემდეგ გაშვებაზე თავიდან სცდის.
+@st.cache_resource(show_spinner=False)
 def ensure_tables():
-    conn = get_db_connection()
-    if conn is None:
-        return
+    conn = psycopg2.connect(host=DB_HOST, database=DB_NAME, user=DB_USER, password=DB_PASS, port=DB_PORT)
     try:
         cur = conn.cursor()
         cur.execute("""
@@ -124,10 +125,9 @@ def ensure_tables():
         """)
         conn.commit()
         cur.close()
-    except Exception as e:
-        st.error(f"ცხრილების შემოწმების შეცდომა: {e}")
     finally:
         conn.close()
+    return True
 
 
 PROJECT_COLUMNS = (
@@ -138,48 +138,43 @@ PROJECT_COLUMNS = (
 )
 
 
-def load_data():
-    ensure_tables()
-    projects_df = pd.DataFrame()
-    orders_df = pd.DataFrame(columns=["contract_base", "client_fullname", "phone", "email", "address",
-                                      "client_id_code", "contact_person", "payment_stages"])
-    rooms_df = pd.DataFrame(
-        columns=["contract_base", "room_code", "furniture_type", "unit", "quantity", "unit_price", "total_price",
-                 "delivery_date"])
-    plan_df = pd.DataFrame(columns=["contract_base", "stage_no", "planned_amount", "planned_date"])
-    pay_df = pd.DataFrame(columns=["contract_base", "stage_no", "amount", "paid_date", "payment_type"])
-
+# მონაცემების წაკითხვა - ქეშირებულია (2 წუთი). შენახვის შემდეგ ქეში ავტომატურად იწმინდება,
+# ხოლო მარცხენა პანელის "🔄 მონაცემების განახლება" ღილაკი ხელით ანახლებს.
+@st.cache_data(ttl=120, show_spinner=False)
+def _load_data_cached():
     try:
         projects_df = pd.read_sql(f"SELECT {PROJECT_COLUMNS} FROM projects ORDER BY created_at", con=engine)
     except Exception:
         # დიზაინერების გვერდს ახალი ველები ჯერ რომ არ დაუმატებია, სრული ცხრილი (ფაილის გარეშე) ავიღოთ
-        try:
-            projects_df = pd.read_sql("SELECT * FROM projects ORDER BY created_at", con=engine)
-            projects_df = projects_df.drop(columns=['contract_file_data'], errors='ignore')
-        except Exception as e:
-            st.error(f"პროექტების წაკითხვის შეცდომა: {e}")
+        projects_df = pd.read_sql("SELECT * FROM projects ORDER BY created_at", con=engine)
+        projects_df = projects_df.drop(columns=['contract_file_data'], errors='ignore')
 
-    try:
-        orders_df = pd.read_sql("SELECT * FROM customer_orders", con=engine)
-    except Exception as e:
-        st.error(f"შეკვეთების წაკითხვის შეცდომა: {e}")
-
-    try:
-        rooms_df = pd.read_sql("SELECT * FROM customer_order_rooms ORDER BY id", con=engine)
-    except Exception as e:
-        st.error(f"პროდუქტების წაკითხვის შეცდომა: {e}")
-
-    try:
-        plan_df = pd.read_sql("SELECT * FROM customer_order_payment_plan ORDER BY stage_no, id", con=engine)
-    except Exception as e:
-        st.error(f"გადახდის გრაფიკის წაკითხვის შეცდომა: {e}")
-
-    try:
-        pay_df = pd.read_sql("SELECT * FROM customer_order_payments ORDER BY stage_no, id", con=engine)
-    except Exception as e:
-        st.error(f"ჩარიცხვების წაკითხვის შეცდომა: {e}")
-
+    orders_df = pd.read_sql("SELECT * FROM customer_orders", con=engine)
+    rooms_df = pd.read_sql("SELECT * FROM customer_order_rooms ORDER BY id", con=engine)
+    plan_df = pd.read_sql("SELECT * FROM customer_order_payment_plan ORDER BY stage_no, id", con=engine)
+    pay_df = pd.read_sql("SELECT * FROM customer_order_payments ORDER BY stage_no, id", con=engine)
     return projects_df, orders_df, rooms_df, plan_df, pay_df
+
+
+def load_data():
+    try:
+        ensure_tables()
+    except Exception as e:
+        st.error(f"ცხრილების შემოწმების შეცდომა: {e}")
+
+    try:
+        return _load_data_cached()
+    except Exception as e:
+        st.error(f"მონაცემების წაკითხვის შეცდომა: {e}")
+        return (
+            pd.DataFrame(),
+            pd.DataFrame(columns=["contract_base", "client_fullname", "phone", "email", "address",
+                                  "client_id_code", "contact_person", "payment_stages"]),
+            pd.DataFrame(columns=["contract_base", "room_code", "furniture_type", "unit", "quantity", "unit_price",
+                                  "total_price", "delivery_date"]),
+            pd.DataFrame(columns=["contract_base", "stage_no", "planned_amount", "planned_date"]),
+            pd.DataFrame(columns=["contract_base", "stage_no", "amount", "paid_date", "payment_type"]),
+        )
 
 
 # ---------------- 🧰 დამხმარე ფუნქციები ----------------
@@ -375,6 +370,9 @@ def render_orders_tab(plan_df, pay_df, orders_df, projects_df):
 
 
 # ---------------- 📥 მონაცემების ჩატვირთვა ----------------
+if st.sidebar.button("🔄 მონაცემების განახლება", key="refresh_data_btn"):
+    _load_data_cached.clear()
+
 designers_data, orders_data, rooms_data, plan_data, pay_data = load_data()
 
 tab_main, tab_orders = st.tabs(["🛒 შეკვეთები და პროექტები", "📦 Orders"])
@@ -878,6 +876,10 @@ with tab_main:
                 st.dataframe(fin_df, use_container_width=True, hide_index=True)
                 st.caption("ცხრილი ცოცხლად ახლდება. ბაზაში ჩასაწერად დააჭირეთ ქვემოთ „ცვლილებების შენახვა ბაზაში“.")
 
+                # წარმატებული შენახვის შეტყობინება (შენახვის შემდეგ გვერდი თავიდან იტვირთება, რომ Orders ჩანართიც განახლდეს)
+                if st.session_state.pop("flash_saved", False):
+                    st.success("✅ დამკვეთის, პროდუქტების და ფინანსური მონაცემები წარმატებით შეინახა ბაზაში!")
+
                 # შენახვის ღილაკი
                 if st.button("💾 ცვლილებების შენახვა ბაზაში", key=f"save_btn_{selected_contract}"):
                     _codes = [_txt(r['room_code']).strip() for r in updated_rooms if is_valid_code(r['room_code'])]
@@ -950,7 +952,6 @@ with tab_main:
                                 conn.commit()
                                 cursor.close()
                                 conn.close()
-                                st.success("✅ დამკვეთის, პროდუქტების და ფინანსური მონაცემები წარმატებით შეინახა ბაზაში!")
                             except Exception as ex:
                                 try:
                                     conn.rollback()
@@ -958,6 +959,11 @@ with tab_main:
                                 except Exception:
                                     pass
                                 st.error(f"შეცდომა შენახვისას: {ex}")
+                            else:
+                                # ქეშის გასუფთავება + გადატვირთვა, რომ Orders ჩანართი ახალ მონაცემებს აჩვენებდეს
+                                _load_data_cached.clear()
+                                st.session_state["flash_saved"] = True
+                                st.rerun()
                         else:
                             st.error("ბაზასთან კავშირი ვერ მოხერხდა.")
 
