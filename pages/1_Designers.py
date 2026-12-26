@@ -38,8 +38,10 @@ DB_USER, DB_PASS, DB_HOST, DB_PORT, DB_NAME = (
 )
 
 
-# მონაცემების წამოღება და ბაზის სტრუქტურის შემოწმება
-def get_data():
+# ბაზის სტრუქტურის შემოწმება - სერვერზე მხოლოდ ერთხელ სრულდება (და არა ყოველ დაკლიკზე).
+# შეცდომის შემთხვევაში შედეგი არ ინახება, ამიტომ შემდეგ გაშვებაზე თავიდან სცდის.
+@st.cache_resource(show_spinner=False)
+def ensure_schema():
     try:
         conn_check = psycopg2.connect(dbname=DB_NAME, user=DB_USER, password=DB_PASS, host=DB_HOST, port=DB_PORT)
         cur_check = conn_check.cursor()
@@ -137,28 +139,74 @@ def get_data():
 
         cur_check.close()
         conn_check.close()
+        return True
+    except Exception:
+        try:
+            conn_check.close()
+        except Exception:
+            pass
+        raise
+
+
+# მონაცემების წაკითხვა - ქეშირებულია (2 წუთი). ჩაწერის/რედაქტირების/წაშლის შემდეგ ქეში ავტომატურად
+# იწმინდება (clear_caches), ხოლო მარცხენა პანელის "🔄 მონაცემების განახლება" ღილაკი ხელით ანახლებს.
+@st.cache_data(ttl=120, show_spinner=False)
+def load_all():
+    df_projects = pd.read_sql(
+        "SELECT id, project_status, contract_type, contract_no, project_category, client_name, amount, product_type, designer_name, saved_design_fee_pct, saved_commission_pct, created_at, project_source, delivery_date_str, outsource_designer_name, outsource_contract_no, outsource_commission_pct, outsource_installments, contract_file_name, (contract_file_data IS NOT NULL) AS has_file FROM projects ORDER BY created_at DESC;",
+        con=engine)
+    df_designers = pd.read_sql("SELECT * FROM designers;", con=engine)
+    df_managers = pd.read_sql("SELECT * FROM managers;", con=engine)
+    df_products = pd.read_sql("SELECT * FROM product_types;", con=engine)
+    df_history = pd.read_sql("SELECT * FROM designer_history ORDER BY changed_at DESC;", con=engine)
+    df_m_history = pd.read_sql("SELECT * FROM manager_history ORDER BY changed_at DESC;", con=engine)
+
+    if not df_projects.empty:
+        df_projects['created_at'] = pd.to_datetime(df_projects['created_at'])
+        df_projects['month_year'] = df_projects['created_at'].dt.strftime('%b.%y')
+        df_projects['year'] = df_projects['created_at'].dt.year
+    return df_projects, df_designers, df_managers, df_products, df_history, df_m_history
+
+
+# ხელშეკრულების ფაილი იკითხება მხოლოდ მაშინ, როცა ეს ხელშეკრულება არჩეულია, და ქეშირდება
+# (ფაილის ბაიტები აღარ იტვირთება ბაზიდან ყოველ დაკლიკზე).
+@st.cache_data(ttl=600, max_entries=5, show_spinner=False)
+def get_contract_file(contract_no):
+    conn = psycopg2.connect(dbname=DB_NAME, user=DB_USER, password=DB_PASS, host=DB_HOST, port=DB_PORT)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT contract_file_data, contract_file_name FROM projects WHERE contract_no = %s",
+                    (contract_no,))
+        rec = cur.fetchone()
+        cur.close()
+    finally:
+        conn.close()
+    if not rec or rec[0] is None:
+        return None, None
+    return bytes(rec[0]), rec[1]
+
+
+def clear_caches():
+    """ბაზაში ცვლილების შემდეგ ვასუფთავებთ ქეშს, რომ ახალი მონაცემები მაშინვე გამოჩნდეს."""
+    load_all.clear()
+    get_contract_file.clear()
+
+
+def get_data():
+    try:
+        ensure_schema()
     except Exception as e:
         st.error(f"ბაზის სტრუქტურის შემოწმების შეცდომა: {e}")
 
     try:
-        df_projects = pd.read_sql(
-            "SELECT id, project_status, contract_type, contract_no, project_category, client_name, amount, product_type, designer_name, saved_design_fee_pct, saved_commission_pct, created_at, project_source, delivery_date_str, outsource_designer_name, outsource_contract_no, outsource_commission_pct, outsource_installments, contract_file_name, (contract_file_data IS NOT NULL) AS has_file FROM projects ORDER BY created_at DESC;",
-            con=engine)
-        df_designers = pd.read_sql("SELECT * FROM designers;", con=engine)
-        df_managers = pd.read_sql("SELECT * FROM managers;", con=engine)
-        df_products = pd.read_sql("SELECT * FROM product_types;", con=engine)
-        df_history = pd.read_sql("SELECT * FROM designer_history ORDER BY changed_at DESC;", con=engine)
-        df_m_history = pd.read_sql("SELECT * FROM manager_history ORDER BY changed_at DESC;", con=engine)
-
-        if not df_projects.empty:
-            df_projects['created_at'] = pd.to_datetime(df_projects['created_at'])
-            df_projects['month_year'] = df_projects['created_at'].dt.strftime('%b.%y')
-            df_projects['year'] = df_projects['created_at'].dt.year
-        return df_projects, df_designers, df_managers, df_products, df_history, df_m_history
+        return load_all()
     except Exception as e:
         st.error(f"მონაცემების წაკითხვის შეცდომა: {e}")
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        return tuple(pd.DataFrame() for _ in range(6))
 
+
+if st.sidebar.button("🔄 მონაცემების განახლება", key="refresh_data_btn"):
+    clear_caches()
 
 df, designers_df, managers_df, products_df, history_df, manager_history_df = get_data()
 
@@ -286,6 +334,7 @@ with tab1:
                         }])
                         new_data.to_sql("projects", con=engine, if_exists="append", index=False)
                         st.sidebar.success("წარმატებით დაემატა!")
+                        clear_caches()
                         st.rerun()
                     except Exception as e:
                         st.sidebar.error(f"შეცდომა: {e}")
@@ -345,6 +394,7 @@ with tab1:
                             }])
                             new_data.to_sql("projects", con=engine, if_exists="append", index=False)
                             st.sidebar.success("Outsource პროექტი წარმატებით დაემატა!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.sidebar.error(f"შეცდომა: {e}")
@@ -413,12 +463,39 @@ with tab1:
                             }])
                             new_data.to_sql("projects", con=engine, if_exists="append", index=False)
                             st.sidebar.success("Outsource (დიზაინის გარეშე) პროექტი წარმატებით დაემატა!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.sidebar.error(f"შეცდომა: {e}")
 
     if not df.empty:
         calculated_rows = []
+
+        # --- გამოთვლისთვის საჭირო საძიებო ცხრილები: ერთხელ, ციკლის გარეთ ---
+        # (ადრე ყოველი ჩანაწერისთვის მთელი ცხრილი თავიდან იფილტრებოდა)
+        ia_pct = 0.0035
+        if not managers_df.empty:
+            _ia_row = managers_df[managers_df['full_name'] == "ია პირტახია"]
+            if not _ia_row.empty and pd.notnull(_ia_row.iloc[0]['manager_pct']):
+                ia_pct = float(_ia_row.iloc[0]['manager_pct'])
+
+        # თვიური ჯამური ნავაჭრი
+        _month_turnover = df.groupby(df['created_at'].dt.strftime('%Y-%m'))['amount'].sum()
+
+        # პირველი ჩანაწერი თითო ხელშეკრულების ნომერზე (df დახარისხებულია, ანუ იგივეა რაც ადრინდელი .iloc[0])
+        # (df.iloc[i] გამოიყენება იმისთვის, რომ რიცხვების ტიპი და დამრგვალება ზუსტად ძველი გამოთვლის იგივე იყოს)
+        _first_by_no = {}
+        _first_contract_by_no = {}
+        for _i, (_no, _ct) in enumerate(zip(df['contract_no'].tolist(), df['contract_type'].tolist())):
+            if _no not in _first_by_no:
+                _first_by_no[_no] = df.iloc[_i]
+            if _ct == "დაკონტრაქტება" and _no not in _first_contract_by_no:
+                _first_contract_by_no[_no] = df.iloc[_i]
+
+        _designer_by_name = {}
+        if not designers_df.empty:
+            for _, _r in designers_df.iterrows():
+                _designer_by_name.setdefault(_r['full_name'], _r)
 
         for idx, row in df.iterrows():
             c_type = row['contract_type']
@@ -432,14 +509,8 @@ with tab1:
             salary_designer = 0
             salary_ia = 0
 
-            ia_pct = 0.0035
-            if not managers_df.empty:
-                ia_row = managers_df[managers_df['full_name'] == "ია პირტახია"]
-                if not ia_row.empty and pd.notnull(ia_row.iloc[0]['manager_pct']):
-                    ia_pct = float(ia_row.iloc[0]['manager_pct'])
-
-            current_month_df = df[df['created_at'].dt.strftime('%Y-%m') == rec_date.strftime('%Y-%m')]
-            month_total_turnover = current_month_df['amount'].sum()
+            rec_month = rec_date.strftime('%Y-%m')
+            month_total_turnover = _month_turnover.get(rec_month, 0)
             salary_ia = month_total_turnover * ia_pct
 
             if p_source == "Outsource - დიზაინით":
@@ -449,48 +520,44 @@ with tab1:
                 salary_designer = amt * out_com_pct
             else:
                 base_design_no = c_no.split('-')[0] if '-' in c_no else None
-                design_match = df[df['contract_no'] == base_design_no] if base_design_no else pd.DataFrame()
-                design_amount = design_match.iloc[0]['amount'] if not design_match.empty else 0
+                design_match = _first_by_no.get(base_design_no) if base_design_no else None
+                design_amount = design_match['amount'] if design_match is not None else 0
 
-                des_row = designers_df[
-                    designers_df['full_name'] == designer] if not designers_df.empty else pd.DataFrame()
+                des_row = _designer_by_name.get(designer)
 
                 if 'saved_design_fee_pct' in row and pd.notnull(row['saved_design_fee_pct']):
                     des_fee_pct = float(row['saved_design_fee_pct'])
                 else:
-                    des_fee_pct = float(des_row.iloc[0][
-                                            'design_fee_pct']) if not des_row.empty and 'design_fee_pct' in des_row.columns and pd.notnull(
-                        des_row.iloc[0]['design_fee_pct']) else 0.50
+                    des_fee_pct = float(des_row['design_fee_pct']) if des_row is not None and 'design_fee_pct' in des_row.index and pd.notnull(
+                        des_row['design_fee_pct']) else 0.50
 
                 if 'saved_commission_pct' in row and pd.notnull(row['saved_commission_pct']):
                     designer_pct = float(row['saved_commission_pct'])
                 else:
-                    designer_pct = float(des_row.iloc[0][
-                                             'commission_pct']) if not des_row.empty and 'commission_pct' in des_row.columns and pd.notnull(
-                        des_row.iloc[0]['commission_pct']) else 0.02
+                    designer_pct = float(des_row['commission_pct']) if des_row is not None and 'commission_pct' in des_row.index and pd.notnull(
+                        des_row['commission_pct']) else 0.02
 
                 if p_type == "კარი":
                     salary_designer = 0
                 else:
                     if c_type == "დიზაინი":
                         base_no = c_no
-                        contract_match = df[
-                            (df['contract_type'] == "დაკონტრაქტება") & (df['contract_no'] == base_no + "-1")]
+                        contract_match = _first_contract_by_no.get(base_no + "-1")
 
-                        if not contract_match.empty and contract_match.iloc[0]['created_at'].strftime(
-                                '%Y-%m') == rec_date.strftime('%Y-%m'):
+                        if contract_match is not None and contract_match['created_at'].strftime(
+                                '%Y-%m') == rec_month:
                             salary_designer = 0
                         else:
                             salary_designer = amt * des_fee_pct
 
                     elif c_type == "დაკონტრაქტება":
-                        if not design_match.empty:
-                            design_date = design_match.iloc[0]['created_at']
-                            hist_des_fee = float(design_match.iloc[0][
-                                                     'saved_design_fee_pct']) if 'saved_design_fee_pct' in design_match.columns and pd.notnull(
-                                design_match.iloc[0]['saved_design_fee_pct']) else des_fee_pct
+                        if design_match is not None:
+                            design_date = design_match['created_at']
+                            hist_des_fee = float(design_match[
+                                                     'saved_design_fee_pct']) if 'saved_design_fee_pct' in design_match.index and pd.notnull(
+                                design_match['saved_design_fee_pct']) else des_fee_pct
 
-                            if design_date.strftime('%Y-%m') == rec_date.strftime('%Y-%m'):
+                            if design_date.strftime('%Y-%m') == rec_month:
                                 salary_designer = (amt + design_amount) * designer_pct
                             else:
                                 salary_designer = ((amt + design_amount) * designer_pct) - (
@@ -739,6 +806,7 @@ with tab1:
                             st.session_state["file_uploader_key"] += 1
 
                             st.success(f"ფაილი '{file_name}' წარმატებით მიება ხელშეკრულებას № {selected_proj_no}!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.error(f"შეცდომა ფაილის ატვირთვისას: {e}")
@@ -751,19 +819,11 @@ with tab1:
                     if not target_row.empty and target_row.iloc[0]['has_file']:
                         st.write(f"📄 **არსებული ფაილი:** {target_row.iloc[0]['contract_file_name']}")
                         try:
-                            conn = psycopg2.connect(dbname=DB_NAME, user=DB_USER, password=DB_PASS, host=DB_HOST,
-                                                    port=DB_PORT)
-                            cur = conn.cursor()
-                            cur.execute(
-                                "SELECT contract_file_data, contract_file_name FROM projects WHERE contract_no = %s",
-                                (selected_proj_no,))
-                            f_data, f_name = cur.fetchone()
-                            cur.close()
-                            conn.close()
+                            f_data, f_name = get_contract_file(selected_proj_no)
                             if f_data:
                                 st.download_button(
                                     label=f"📥 გადმოწერა ({f_name})",
-                                    data=bytes(f_data),
+                                    data=f_data,
                                     file_name=f_name,
                                     mime="application/octet-stream",
                                     key=f"dl_file_{selected_proj_no}"
@@ -789,6 +849,7 @@ with tab1:
                                                 cur_del.close()
                                                 conn_del.close()
                                                 st.success("ფაილი წარმატებით წაიშალა!")
+                                                clear_caches()
                                                 st.rerun()
                                             except Exception as e:
                                                 st.error(f"შეცდომა წაშლისას: {e}")
@@ -1138,6 +1199,7 @@ with tab2:
                     cur.close()
                     conn.close()
                     st.success("მონაცემები წარმატებით განახლდა!")
+                    clear_caches()
                     st.rerun()
                 except Exception as e:
                     st.error(f"შეცდომა განახლებისას: {e}")
@@ -1151,6 +1213,7 @@ with tab2:
                     cur.close()
                     conn.close()
                     st.warning("ჩანაწერი წაშლილია!")
+                    clear_caches()
                     st.rerun()
                 except Exception as e:
                     st.error(f"შეცდომა წაშლისას: {e}")
@@ -1237,6 +1300,7 @@ with tab3:
                         cur.close()
                         conn.close()
                         st.success("დიზაინერი წარმატებით დაემატა!")
+                        clear_caches()
                         st.rerun()
                     except Exception as e:
                         st.error(f"შეცდომა: {e}")
@@ -1271,6 +1335,7 @@ with tab3:
                         cur.close()
                         conn.close()
                         st.success("მენეჯერი წარმატებით დაემატა!")
+                        clear_caches()
                         st.rerun()
                     except Exception as e:
                         st.error(f"შეცდომა: {e}")
@@ -1326,6 +1391,7 @@ with tab3:
                             cur.close()
                             conn.close()
                             st.success(f"'{des_to_edit}' პროცენტები განახლდა და ჩაიწერა ისტორიაში!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.error(f"შეცდომა განახლებისას: {e}")
@@ -1372,6 +1438,7 @@ with tab3:
                             cur.close()
                             conn.close()
                             st.success(f"'{mgr_to_edit}' პროცენტი განახლდა და ჩაიწერა ისტორიაში!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.error(f"შეცდომა განახლებისას: {e}")
@@ -1397,6 +1464,7 @@ with tab3:
                             cur.close()
                             conn.close()
                             st.warning(f"დიზაინერი '{des_to_delete}' წაშლილია!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.error(f"შეცდომა წაშლისას: {e}")
@@ -1420,6 +1488,7 @@ with tab3:
                             cur.close()
                             conn.close()
                             st.warning(f"მენეჯერი '{mgr_to_delete}' წაშლილია!")
+                            clear_caches()
                             st.rerun()
                         except Exception as e:
                             st.error(f"შეცდომა წაშლისას: {e}")
