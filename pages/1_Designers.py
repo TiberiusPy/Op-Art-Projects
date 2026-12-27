@@ -691,7 +691,7 @@ with tab1:
 
         st.write("### 📋 ყველა შეყვანილი პროექტის დეტალური ბაზა და რეესტრი")
 
-        col_search1, col_search2, col_search3, col_search4, col_search5 = st.columns(5)
+        col_search1, col_search2, col_search3, col_search4, col_search5, col_search6 = st.columns(6)
         with col_search1:
             search_source = st.selectbox("🔍 ძებნა წყაროთი", ["ყველა"] + df[
                 'project_source'].unique().tolist() if 'project_source' in df.columns else ["ყველა"])
@@ -703,6 +703,8 @@ with tab1:
             search_designer = st.text_input("🔍 ძებნა დიზაინერით", value="")
         with col_search5:
             search_status = st.selectbox("🔍 სტატუსი", ["ყველა"] + status_options)
+        with col_search6:
+            search_product = st.selectbox("🔍 პროდუქცია", ["ყველა"] + product_options)
 
         col_date_filter, col_metric = st.columns([2, 1])
         with col_date_filter:
@@ -716,6 +718,8 @@ with tab1:
             filtered_export_base = filtered_export_base[filtered_export_base['project_category'] == search_cat]
         if search_status != "ყველა":
             filtered_export_base = filtered_export_base[filtered_export_base['project_status'] == search_status]
+        if search_product != "ყველა" and 'product_type' in filtered_export_base.columns:
+            filtered_export_base = filtered_export_base[filtered_export_base['product_type'] == search_product]
         if search_client.strip():
             filtered_export_base = filtered_export_base[
                 filtered_export_base['client_name'].str.contains(search_client.strip(), case=False, na=False)]
